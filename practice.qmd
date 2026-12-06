@@ -19,9 +19,10 @@ My approach to this project will be to build a text classification model that ca
 
 5.  **Prepare the training and testing data:** I will separate the labeled emails into training and testing datasets. The training data will be used to build the classification model, while the testing data will be used to evaluate how well the model classifies emails it has not previously seen.
 
-6.  **Build and evaluate the classification model:** I will use the training data to develop a model that predicts whether an email is spam or ham. I will then apply the model to the testing data and evaluate its performance using a confusion matrix and classification metrics such as accuracy, precision, recall, and F1 score.
+6.  **Build and evaluate the classification model:** It was suggested by ChatGPT to use Naive Bayes model to classify the email as ham or spam. \
+    I applied the model to the testing data and evaluate whether it is ham or spam. In the original approach, i said that I will evaluate it using Confusion Matrix, but I decided to not do that.
 
-7.  **Test the model on new emails:** Finally, I will use the trained model to classify new email documents that were not included in the training data and determine whether they are spam or ham.
+7.  **Test the model on new emails:** Finally, I will use the trained model to classify new email that I created that were not included in the training data and determine whether they are spam or ham.
 
 The overall goal is to use the words and patterns found in previously classified emails to train a model that can accurately identify the classification of new, unseen emails.
 
@@ -29,14 +30,14 @@ Code Chunks I've tried
 
 ```{r}
 library(tidyverse)
+library(quanteda.textmodels)
 library(tidytext)
 library(dplyr)
-library(janeaustenr)
 library(stringr)
-library(tidytext)
 library(tm)
 library(quanteda)
-
+library(DT)
+library("httr")
 ```
 
 Building file lists from spam and ham directories
@@ -46,21 +47,314 @@ ham_path<-list.files("easy_ham_2", full.names=TRUE)
 spam_path<-list.files("spam_2", full.names=TRUE)
 ```
 
-Reading in the spam and ham emails:
+# Importing the Emails
 
 ```{r}
-ham_data<-tibble(email_id=basename(ham_path), class = "ham", 
-                 text=map_chr(ham_path, readr::read_file))
-spam_data<-tibble(email_id=basename(spam_path), class = "spam", 
-                 text=map_chr(spam_path, readr::read_file))
+
+ham_data <- tibble(
+  email_id = paste0("ham_", basename(ham_path)),
+  class = "ham",
+  text = map_chr(ham_path, readr::read_file)
+)
+
+spam_data <- tibble(
+  email_id = paste0("spam_", basename(spam_path)),
+  class = "spam",
+  text = map_chr(spam_path, readr::read_file)
+)
+
+email_data <- bind_rows(ham_data, spam_data)
+
+dim(email_data)
 ```
 
-```{r}
-email_binded_Data <- bind_rows(ham_data, spam_data)
+## The Cleanup: Removing HTML Formatting, email headers
 
-email_words <- email_binded_Data |>
+```{r}
+
+strip_email_headers <- function(x) {
+  x <- iconv(x, from = "UTF-8", to = "UTF-8", sub = "")
+  sub("(?s)^.*?\\r?\\n[ \t]*\\r?\\n", "", x, perl = TRUE)
+}
+
+email_data <- email_data %>%
+  mutate(text = strip_email_headers(text))
+
+
+strip_html <- function(x) {
+  x <- gsub("<[^>]*>", " ", x)
+  x <- gsub("&nbsp;|&#160;", " ", x)
+  x <- gsub("&amp;", " ", x)
+  x <- gsub("&lt;|&gt;", " ", x)
+  x
+}
+
+email_data <- email_data %>%
+  mutate(text = strip_html(text))
+
+
+clean_extra <- function(x) {
+  x <- gsub("https?://[^[:space:]<>]+", " ", x)
+  x <- gsub("www\\.[^[:space:]<>]+", " ", x)
+  x <- gsub("\\b[0-9]+\\b", " ", x)
+  x
+}
+
+```
+
+## Tokenizing the Email Text
+
+```{r}
+
+email_data <- email_data %>%
+  mutate(text = clean_extra(text))
+
+email_words <- email_data %>%
   unnest_tokens(word, text)
 
-email_counts <- email_words |>
-  count(email_id, word)
 ```
+
+## Removing Stop Words and Examining Word Frequencies
+
+I examined the most frequently occurring words after preprocessing.
+
+```{r}
+#loading stop_words
+
+data("stop_words")
+
+email_words_clean <- email_words %>%
+  anti_join(stop_words, by = "word")
+
+
+
+email_words_clean %>%
+  count(word, sort = TRUE) %>%
+  print(n = 30)
+
+
+email_words_clean %>%
+  count(class, word, sort = TRUE)
+```
+
+```{r}
+email_text <- setNames(email_data$text, email_data$email_id)
+
+email_corpus <- VCorpus(VectorSource(email_text))
+
+```
+
+```{r}
+# -----------------------------------------
+# 2. Clean the email text
+# -----------------------------------------
+
+email_corpus <- tm_map(email_corpus, content_transformer(tolower))
+email_corpus <- tm_map(email_corpus, removePunctuation)
+email_corpus <- tm_map(email_corpus, removeNumbers)
+email_corpus <- tm_map(email_corpus, removeWords, stopwords("en"))
+email_corpus <- tm_map(email_corpus, stripWhitespace)
+
+
+# -----------------------------------------
+# 3. Create the Document-Term Matrix
+# -----------------------------------------
+
+email_dtm <- DocumentTermMatrix(email_corpus)
+rownames(email_dtm) <- email_data$email_id
+
+# Examine the DTM
+dim(email_dtm)
+inspect(email_dtm[1:5, 1:10])
+
+
+# -----------------------------------------
+# 4. Connect email IDs with their labels
+# -----------------------------------------
+
+
+email_labels <- tibble(
+  email_id = rownames(email_dtm)
+) %>%
+  left_join(
+    email_data %>% select(email_id, class),
+    by = "email_id"
+  )
+
+# Check that labels were matched correctly
+table(email_labels$class, useNA = "ifany")
+
+
+# -----------------------------------------
+# 5. Split into training and testing data
+# -----------------------------------------
+
+set.seed(123)
+
+train_labels <- email_labels %>%
+  group_by(class) %>%
+  slice_sample(prop = 0.80) %>%
+  ungroup()
+
+test_labels <- email_labels %>%
+  anti_join(train_labels, by = "email_id")
+
+# Find corresponding DTM rows
+train_rows <- match(train_labels$email_id, rownames(email_dtm))
+test_rows <- match(test_labels$email_id, rownames(email_dtm))
+
+# Create training and testing DTMs
+train_dtm <- email_dtm[train_rows, ]
+test_dtm <- email_dtm[test_rows, ]
+
+# Check the sizes
+dim(train_dtm)
+dim(test_dtm)
+
+# Check the class distribution
+table(train_labels$class)
+table(test_labels$class)
+
+
+# -----------------------------------------
+# 6. Create a frequency table of words
+# -----------------------------------------
+
+word_frequency <- findFreqTerms(email_dtm, lowfreq = 10)
+
+length(word_frequency)
+
+# Display the most frequent terms
+word_frequency[1:30]
+
+
+# -----------------------------------------
+# 7. Review the class distribution
+# -----------------------------------------
+
+email_labels %>%
+  count(class)
+
+# Percentage of each class
+email_labels %>%
+  count(class) %>%
+  mutate(percentage = n / sum(n) * 100)
+```
+
+Running Naive Bayes Model for classifications
+
+```{r}
+email_qcorpus <- corpus(
+  email_data,
+  text_field = "text",
+  docid_field = "email_id"
+)
+
+email_tokens <- tokens(
+  email_qcorpus,
+  remove_punct = TRUE,
+  remove_numbers = TRUE
+)
+
+email_tokens <- tokens_remove(email_tokens, stopwords("en"))
+
+email_dfm <- dfm(email_tokens)
+
+train_dfm <- email_dfm[
+  docnames(email_dfm) %in% train_labels$email_id,
+]
+
+test_dfm <- email_dfm[
+  docnames(email_dfm) %in% test_labels$email_id,
+]
+
+test_dfm <- dfm_match(
+  test_dfm,
+  features = featnames(train_dfm)
+)
+
+```
+
+Train Naive Bayes
+
+```{r}
+train_class <- train_labels$class[
+  match(docnames(train_dfm), train_labels$email_id)
+]
+
+spam_model <- textmodel_nb(
+  train_dfm,
+  y = train_class,
+  distribution = "multinomial"
+)
+
+summary(spam_model)
+```
+
+## Making Predictions: 
+
+```{r}
+predicted_class <- predict(
+  spam_model,
+  newdata = test_dfm,
+  type = "class"
+)
+
+predicted_prob <- predict(
+  spam_model,
+  newdata = test_dfm,
+  type = "probability"
+)
+
+prediction_results <- tibble(
+  email_id = docnames(test_dfm),
+  actual_class = test_labels$class[
+    match(docnames(test_dfm), test_labels$email_id)
+  ],
+  predicted_class = as.character(predicted_class),
+  spam_probability = predicted_prob[, "spam"]
+)
+
+head(prediction_results)
+```
+
+## Testing Makeup Email
+
+```{r}
+email_path <- "NAICNSSummary.msg"
+email_path2 <- "spam\\0006.7a32642f8c22bbeb85d6c3b5f3890a2c"
+
+new_email <- readr::read_file(email_path)
+new_email2<-readr::read_file(email_path2)
+
+
+new_email <- clean_extra(strip_html(strip_email_headers(new_email)))
+new_email2 <- clean_extra(strip_html(strip_email_headers(new_email2)))
+
+new_dfm <- dfm(tokens(corpus(new_email),
+                      remove_punct = TRUE,
+                      remove_numbers = TRUE))
+
+new_dfm2 <- dfm(tokens(corpus(new_email2),
+                      remove_punct = TRUE,
+                      remove_numbers = TRUE))
+
+new_dfm <- dfm_match(new_dfm, features = featnames(train_dfm))
+
+new_dfm2 <- dfm_match(new_dfm2, features = featnames(train_dfm))
+
+
+predict(spam_model, newdata = new_dfm, type = "class")
+
+
+predict(spam_model, newdata = new_dfm2, type = "class")
+
+
+predict(spam_model, newdata = new_dfm2, type = "probability")
+
+file.exists(email_path2)
+```
+
+## Resource
+
+ChatGPT 5.0
