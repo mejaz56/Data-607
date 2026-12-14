@@ -1,0 +1,1001 @@
+---
+title: "Final Project Data 607"
+author: "Mubin Ejaz"
+format: html
+editor: visual
+---
+
+## Final Project: Returning to Work After Motherhood: *The Relationship Between Education and Women's Workforce Participation*
+
+```{r}
+library(tidyverse)
+library(data.table)
+library(tidyr)
+library("DT")
+library(dplyr)
+library(knitr)
+library(data.table)
+library(httr2)
+library(jsonlite)
+library(purrr)
+library(readr)
+```
+
+## [DataSets]{.underline}
+
+i\) First DataSet: is from SIPP Census, which is HUGE. The link to the dataset is
+
+<https://www.census.gov/data/datasets/2025/demo/sipp/2025-data.html>
+
+I downloaded the pu2025.csv from the above website, cleaned it up, analysed the available helpful variables, and only read the helpful columns as the data was HUGE.\
+\
+ii) Second DataSet: ACS PUMS, I used API to acquire the data.
+
+## **How ACS would help My project**
+
+My SIPP data asks:
+
+*"Did this woman work after the birth of her first child?"*
+
+ACS asks questions that let us investigate:
+
+*"Are highly educated women with young children participating in the workforce?"*
+
+These are related, but different questions.
+
+For example, ACS could help us examine:
+
+- Employment rates among women with bachelor's degrees or higher.
+
+- Employment differences between mothers with children under six and women without young children.
+
+- Differences by marital status.
+
+- Differences in income and working hours.
+
+  readRenviron("Sys.env") Sys.getenv("CENSUS_API_KEY")!=""
+
+### *Response Variables for DataSet1:*
+
+I am only interested in a subset of the huge data that I read in. Following are the variables I am interested in.
+
+| Variable                   | What it tells us                       |
+|----------------------------|----------------------------------------|
+| `SSUID`, `PNUM`            | Respondent identification              |
+| `SPANEL`, `SWAVE`          | Survey information                     |
+| `ESEX`                     | Sex                                    |
+| `AAGE`                     | Age                                    |
+| `EEDUC`                    | Education                              |
+| `TAGE_FB`                  | Age at first birth                     |
+| `TYEAR_FB`                 | Year of first birth                    |
+| `TCEB`                     | Children ever born                     |
+| `EPREGWORK`                | Worked during pregnancy                |
+| `TPREBIRTHINT`             | Weeks not working before birth         |
+| `EBIRTHWORK`               | Worked after birth                     |
+| `TPSTBRTHINT`              | Baby's age when mother started working |
+| `EPSTBRTH_TP`              | Weeks, months, or years                |
+| `EBIRTHRSN1`–`EBIRTHRSN10` | Reasons/types of leave                 |
+| `RMESR`                    | Monthly employment status              |
+| `WPFINWGT`                 | Final person weight                    |
+
+### *Response Variables for DataSet2:*
+
+| ACS variable | Meaning                      |
+|--------------|------------------------------|
+| `SEX`        | Sex                          |
+| `AGEP`       | Age                          |
+| `SCHL`       | Education                    |
+| `ESR`        | Employment status            |
+| `MAR`        | Marital status               |
+| `PAOC`       | Presence and age of children |
+| `WAGP`       | Wage and salary income       |
+| `PWGTP`      | Person survey weight         |
+
+### 1) Reading in DataSet1, *SIPP*
+
+```{r}
+
+# Variables needed for the research project for DataSet1
+research_vars <- c(
+  "SSUID", "PNUM", "SPANEL", "SWAVE", "EMS",
+  "ESEX", "TAGE", "EEDUC",
+  "TAGE_FB", "TYEAR_FB", "TCEB",
+  "RCB_UNION",
+  "EPREGWORK", "TPREBIRTHINT",
+  "EBIRTHWORK", "TPSTBRTHINT",
+  "EPSTBRTH_TP",
+  paste0("EBIRTHRSN", 1:10),
+  "TPSTBRTHINT", "EPSTBRTH_TP",
+  "RMESR", "RMNUMJOBS", "APEARN",
+  "WPFINWGT", "EBIRTHWORK"
+)
+
+# Read column names only (does not load the full dataset)
+file_cols <- names(
+  fread("pu2025.csv", sep = "|", nrows = 0)
+)
+
+# Identify variables that are unavailable
+missing_vars <- setdiff(research_vars, file_cols)
+print(missing_vars)
+
+# Keep only variables that actually exist
+selected_vars <- intersect(research_vars, file_cols)
+
+# Import only selected columns
+ReturnToWork <- fread(
+  "pu2025.csv",
+  sep = "|",
+  select = selected_vars,
+  colClasses = list(character = "SSUID"),
+  showProgress = TRUE
+)
+
+# Keep female respondents
+RTW_women <- ReturnToWork %>%
+  filter(ESEX == 2)
+
+# Save working dataset
+saveRDS(RTW_women, "RTW_women.rds")
+
+
+```
+
+# 2. SIPP DATA QUALITY CHECKS
+
+*(10 checklist points in the project requirements, numbered a through h)*
+
+```{r}
+
+# SIPP Data Quality Checks
+
+# 1. Check the number of observations
+dim(RTW_women)
+
+# 2. Check missing values in important variables
+sipp_vars <- c(
+  "SSUID", "PNUM", "EEDUC",
+  "TAGE_FB", "TYEAR_FB",
+  "EPREGWORK", "EBIRTHWORK",
+  "TPSTBRTHINT", "EPSTBRTH_TP",
+  "WPFINWGT"
+)
+
+colSums(is.na(RTW_women[, ..sipp_vars]))
+
+# 3. Check pregnancy and return-to-work responses
+RTW_women %>%
+  count(EPREGWORK, EBIRTHWORK)
+
+# 4. Check education categories
+RTW_women %>%
+  count(EEDUC, sort = TRUE)
+
+# 5. Check whether people have multiple records
+RTW_women %>%
+  count(SSUID, PNUM) %>%
+  count(n)
+
+```
+
+## a) Creating readable response table about whether women returned after birth or not
+
+```{r}
+# Create a readable response table
+
+SIPP_Response_Table <- RTW_women %>%
+  mutate(
+    Pregnancy_Work = case_when(
+      EPREGWORK == 1 ~ "Yes",
+      EPREGWORK == 2 ~ "No",
+      TRUE ~ "Missing"
+    ),
+    
+    After_Birth = case_when(
+      EBIRTHWORK == 1 ~ "Returned",
+      EBIRTHWORK == 2 ~ "Did not return",
+      is.na(EBIRTHWORK) ~ "Missing"
+    )
+  ) %>%
+  count(Pregnancy_Work, After_Birth, name = "Records") %>%
+  arrange(
+    factor(
+      Pregnancy_Work,
+      levels = c("Yes", "No", "Missing")
+    ),
+    factor(
+      After_Birth,
+      levels = c("Returned", "Did not return",
+                 "Not applicable", "Missing")
+    )
+  )
+
+SIPP_Response_Table %>%
+  knitr::kable(
+    col.names = c(
+      "Pregnancy work",
+      "After birth",
+      "Records"
+    ),
+    caption = "SIPP Pregnancy and Return-to-Work Responses"
+  )
+```
+
+### b. Checking for Repeated Records in DataSet 1 (SIPP)
+
+```{r}
+# Check whether important variables change across monthly records
+
+SIPP_Person_Check <- RTW_women %>%
+  group_by(SSUID, PNUM) %>%
+  summarise(
+    Education_Changes = n_distinct(EEDUC, na.rm = FALSE) > 1,
+    First_Birth_Age_Changes = n_distinct(TAGE_FB, na.rm = FALSE) > 1,
+    Pregnancy_Work_Changes = n_distinct(EPREGWORK, na.rm = FALSE) > 1,
+    After_Birth_Work_Changes = n_distinct(EBIRTHWORK, na.rm = FALSE) > 1,
+    Return_Time_Changes = n_distinct(TPSTBRTHINT, na.rm = FALSE) > 1,
+    .groups = "drop"
+  )
+
+# Summarize the results
+
+SIPP_Person_Check %>%
+  summarise(
+    Total_Women = n(),
+    Education_Changes = sum(Education_Changes),
+    First_Birth_Age_Changes = sum(First_Birth_Age_Changes),
+    Pregnancy_Work_Changes = sum(Pregnancy_Work_Changes),
+    After_Birth_Work_Changes = sum(After_Birth_Work_Changes),
+    Return_Time_Changes = sum(Return_Time_Changes)
+  )
+```
+
+A zero means that, for every woman, the variable had the same value across her monthly records.
+
+It does **not** mean she had only one record.\
+Repeated records are not necessarily bad data. SIPP is designed to collect information over time. We just need to avoid counting the same woman multiple times when our analysis is about individual women.
+
+### c. Statistical Analysis:
+
+ChatGPT suggested to do logistic regressioin rather than linear regression because of the binary nature of the outcome. Logistic regression is designed for exactly this situation, which makes our outcome variables as follows:
+
+- Returned to work = 1
+
+- Did not return to work = 0
+
+  [Research question for the analysis:]{.underline}
+
+  *Are education level and age at first childbirth associated with the likelihood of returning to work after childbirth?*
+
+  We could use:
+
+**Variable Role**
+
+Return_Status Outcome
+
+Education_Level Predictor
+
+TAGE_FB Predictor
+
+EMS Predictor (current marital status, with a limitation)
+
+Our proposed model
+
+**LOGISTIC REGRESSION**
+
+```{r}
+# Create person-level analysis dataset
+
+RTW_person_data <- RTW_women %>%
+  distinct(SSUID, PNUM, .keep_all = TRUE)
+
+# Filter highly educated women
+RTW_HigherEd <- RTW_person_data %>%
+  filter(
+    EEDUC %in% 43:46,
+    EPREGWORK == 1,
+    EBIRTHWORK %in% c(1, 2)
+  ) %>%
+  mutate(
+    Education_Level = case_when(
+      EEDUC == 43 ~ "Bachelor's",
+      EEDUC == 44 ~ "Master's",
+      EEDUC == 45 ~ "Professional",
+      EEDUC == 46 ~ "Doctorate"
+    ),
+    Return_Status = factor(
+      case_when(
+        EBIRTHWORK == 1 ~ "Returned",
+        EBIRTHWORK == 2 ~ "Did Not Return"
+      ),
+      levels = c("Did Not Return", "Returned")
+    )
+  )
+```
+
+```{r}
+#Fitting Generalized Linear Model 
+RTW_Logistic <- glm(
+  Return_Status ~ Education_Level + TAGE_FB,
+  data = RTW_HigherEd,
+  family = binomial
+)
+
+summary(RTW_Logistic)
+```
+
+### Explanation of the Summary Results:
+
+**Predictor Estimate**
+
+Doctorate 0.7198\
+Master's 0.0392\
+Professional 0.2550\
+AgeAtFirstBirth 0.0151
+
+Let's look at Doctorate.
+
+- Bachelor's degree is the reference category.
+
+- Doctorate has an estimate of **0.7198**.
+
+- The positive number means the model estimates higher odds of returning to work for women with doctorates compared with women with bachelor's degrees, holding age at first birth constant.
+
+But 0.7198 is not a 72% increase in probability. It's a log odds coefficient.
+
+We can make it easier to understand by exponentiating it:
+
+e\^{0.7198}\~ equates to ***2.0***
+
+That means the estimated odds of returning to work are about **2.05 times those of women with bachelor's degrees**, holding age at first birth constant.
+
+However, we'll need the p-value to determine whether there's sufficient statistical evidence for that association.\
+\
+**P-value The p-value helps us determine whether the result is statistically significant.**
+
+Our Doctorate result:
+
+z-value = 1.512\
+p-value = 0.1305\
+\
+We commonly use 0.05 as our significance threshold. P-value Interpretation Below 0.05 Statistically significant 0.05 or higher Not statistically significant
+
+Our Doctorate p-value is 0.1305, which is greater than 0.05.
+
+Therefore, we do not have sufficient statistical evidence to conclude that doctorate level education is associated with returning to work compared with bachelor's level education.
+
+Important: A p-value of 0.1305 does NOT mean there's a 13.05% chance the result is wrong.
+
+## d. Understand the limitations of your SIPP data
+
+This analysis is limited to women who reported working during pregnancy, because the SIPP return to work variable applies only to this group. Additionally, educational attainment reflects the respondent's education by the survey reference year, which may differ from her education level at the time of her first childbirth.\
+
+## e. At least one data transformation
+
+I have several examples in my project!
+
+### **Examples from the code**
+
+**1. Creating education categories**
+
+I converted numeric SIPP education codes into readable labels, e.g.
+
+\
+Education_Level = case_when( EEDUC == 43 \~ "Bachelor's Degree",
+
+EEDUC == 44 \~ "Master's Degree",
+
+EEDUC == 45 \~ "Professional Degree",
+
+EEDUC == 46 \~ "Doctorate" )\
+
+Also created return to work cateogories:\
+e.g.:\
+Return_Status = case_when( EBIRTHWORK == 1 \~ "Returned",
+
+EBIRTHWORK == 2 \~ "Did Not Return" )
+
+Data transformation was performed using `mutate()` and `case_when()` in R. Numeric codes were converted into meaningful categorical variables, including education level, employment status, marital status, and return-to-work status. These transformations made the data easier to analyze and interpret.
+
+## f. At least one graphic that supports my conclusions
+
+The ACS employment comparison chart illustrates differences in employment percentages across education levels and child-status groups. This visualization provides additional context about workforce participation among highly educated women and supports the discussion of motherhood and employment.
+
+## g. At least one statistical analysis that supports my conclusions
+
+Logistic regression was used to examine the relationship between educational attainment, age at first childbirth, and return to work status. None of the predictors were statistically significant at the 0.05 level. Therefore, the analysis did not provide sufficient evidence of an association between these factors and return to work status in the sample.
+
+## h. At least one feature not covered in class
+
+Not a feature, but I did do logical regression that was not covered in class, applied the model and proved that I was wrong.
+
+# *3. Dataset 2, ACS PUMS VIA API*
+
+### a. Reading in DataSet2:
+
+```{r}
+
+readRenviron("Sys.env")
+census_key<-Sys.getenv("ACS_API_KEY")
+#confirm R can see the key: 
+census_key!=""
+```
+
+Setup the ACS API Request:
+
+```{r}
+
+acs_url <- "https://api.census.gov/data/2024/acs/acs5/pums"
+
+acs_variables <- paste(
+  c("SEX", "AGEP", "SCHL", "ESR",
+    "MAR", "PAOC", "WKHP", "WAGP", "PWGTP"),
+  collapse = ","
+)
+
+# Education codes
+education_codes <- c(21, 22, 23, 24)
+
+# Function to download each education group
+get_acs_data <- function(education_code) {
+  
+  message("Downloading education code: ", education_code)
+  
+  response <- request(acs_url) %>%
+    req_url_query(
+      get = acs_variables,
+      SEX = "2",
+      SCHL = as.character(education_code),
+      key = census_key
+    ) %>%
+    req_timeout(120) %>%
+    req_perform()
+  
+  acs_raw <- fromJSON(
+    resp_body_string(response),
+    simplifyVector = FALSE
+  )
+  
+  result <- as.data.frame(
+    do.call(rbind, lapply(acs_raw[-1], unlist)),
+    stringsAsFactors = FALSE
+  )
+  
+  names(result) <- unlist(acs_raw[[1]])
+  
+  result <- result[, !duplicated(names(result))]
+  
+  result
+}
+
+# Download all four education groups
+ACS_HigherEd <- purrr::map_dfr(
+  education_codes,
+  get_acs_data
+)
+
+# Convert variables and create descriptive labels
+ACS_HigherEd <- ACS_HigherEd %>%
+  mutate(
+    across(
+      c(SEX, AGEP, SCHL, ESR, MAR, PAOC,
+        WKHP, WAGP, PWGTP),
+      as.numeric
+    ),
+    
+    Education_Level = case_when(
+      SCHL == 21 ~ "Bachelor's",
+      SCHL == 22 ~ "Master's",
+      SCHL == 23 ~ "Professional",
+      SCHL == 24 ~ "Doctorate"
+    ),
+    
+    Employment_Status = case_when(
+      ESR == 1 ~ "Employed - At Work",
+      ESR == 2 ~ "Employed - Not At Work",
+      ESR == 3 ~ "Unemployed",
+      ESR == 4 ~ "Armed Forces - At Work",
+      ESR == 5 ~ "Armed Forces - Not At Work",
+      ESR == 6 ~ "Not in Labor Force",
+      TRUE ~ NA_character_
+    ),
+    
+    Marital_Status = case_when(
+      MAR == 1 ~ "Married - Spouse Present",
+      MAR == 2 ~ "Married - Spouse Absent",
+      MAR == 3 ~ "Widowed",
+      MAR == 4 ~ "Divorced",
+      MAR == 5 ~ "Separated",
+      MAR == 6 ~ "Never Married",
+      TRUE ~ NA_character_
+    ),
+    
+    Children_Status = case_when(
+      PAOC == 1 ~ "Children Under 6",
+      PAOC == 2 ~ "Children 6-17",
+      PAOC == 3 ~ "Children Under 6 and 6-17",
+      PAOC == 4 ~ "No Own Children",
+      TRUE ~ NA_character_
+    )
+  )
+
+# Check the dataset
+dim(ACS_HigherEd)
+
+ACS_HigherEd %>%
+  count(Education_Level)
+
+# Save the dataset
+write_csv(ACS_HigherEd, "ACS_HigherEd_US.csv")
+
+```
+
+## b. Creating ACS Analysis DataSet
+
+```{r}
+# Prepare ACS analysis dataset
+
+ACS_analysis <- ACS_HigherEd %>%
+  filter(
+    !is.na(AGEP),
+    !is.na(ESR),
+    !is.na(PAOC)
+  ) %>%
+  mutate(
+    
+    # Identify women with young children
+    Young_Children = case_when(
+      PAOC %in% c(1, 3) ~ "Has Children Under 6",
+      PAOC == 2 ~ "Children Ages 6-17 Only",
+      PAOC == 4 ~ "No Own Children",
+      TRUE ~ NA_character_
+    ),
+    
+    # Simplify employment outcome
+    Work_Status = case_when(
+      ESR %in% c(1, 2, 4, 5) ~ "Employed",
+      ESR == 3 ~ "Unemployed",
+      ESR == 6 ~ "Not in Labor Force",
+      TRUE ~ NA_character_
+    )
+  )
+```
+
+## c. Creating Summary Table for ACS Dataset:
+
+```{r}
+ACS_Employment_Summary <- ACS_analysis %>%
+  filter(
+    !is.na(Education_Level),
+    !is.na(Young_Children),
+    !is.na(Work_Status)
+  ) %>%
+  mutate(
+    Education_Level = factor(
+      Education_Level,
+      levels = c(
+        "Bachelor's",
+        "Master's",
+        "Professional",
+        "Doctorate"
+      )
+    ),
+    Young_Children = factor(
+      Young_Children,
+      levels = c(
+        "Has Children Under 6",
+        "Children Ages 6-17 Only",
+        "No Own Children"
+      )
+    )
+  ) %>%
+  group_by(Education_Level, Young_Children) %>%
+  summarise(
+    Total = n(),
+    Employed = sum(Work_Status == "Employed"),
+    Unemployed = sum(Work_Status == "Unemployed"),
+    Not_in_Labor_Force = sum(
+      Work_Status == "Not in Labor Force"
+    ),
+    Employment_Percentage = round(
+      Employed / Total * 100, 1
+    ),
+    .groups = "drop"
+  )
+
+ACS_Employment_Summary %>%
+  knitr::kable()
+```
+
+```{r}
+ggplot(
+  ACS_Employment_Summary,
+  aes(
+    x = Education_Level,
+    y = Employment_Percentage,
+    fill = Young_Children
+  )
+) +
+  geom_col(
+    position = position_dodge(width = 0.8),
+    width = 0.7
+  ) +
+  geom_text(
+    aes(label = paste0(Employment_Percentage, "%")),
+    position = position_dodge(width = 0.8),
+    vjust = -0.4,
+    size = 3
+  ) +
+  scale_fill_brewer(palette = "Set2") +
+  scale_y_continuous(
+    limits = c(0, 110),
+    breaks = seq(0, 100, 20)
+  ) +
+  labs(
+    title = "Employment Among Highly Educated Women",
+    subtitle = "Employment by education and presence of children",
+    x = "Education Level",
+    y = "Employment Percentage",
+    fill = "Child Status",
+    caption = "Source: 2024 ACS 5-Year PUMS, United States"
+  ) +
+  theme_minimal() +
+  theme(
+    plot.title = element_text(
+      face = "bold",
+      size = 14
+    ),
+    axis.text.x = element_text(
+      angle = 25,
+      hjust = 1
+    ),
+    legend.position = "bottom",
+    legend.title = element_text(face = "bold")
+  )
+```
+
+## Conclusion:
+
+What I found interesting about doing the statistical analysis of DataSet 1 and plotting graphs and tables on Dataset 2 is that it, atleast in United States, having children is actually positively affecting women. They seem to be more in the workplace when they have children. It might be because, having children, gives them more of a motivation to make more money.\
+\
+Another interesting observation for me was that there is not a strong stark difference in women
+
+# More Data Manipulation, *SIPPS*
+
+# 4. SIPP data preparation
+
+The following chunk creates one record per woman, converts coded variables into readable categories, and converts the time to return to work into years. These prepared variables are then reused in the charts below.
+
+```{r}
+RTW_analysis <- RTW_women %>%
+  distinct(SSUID, PNUM, .keep_all = TRUE) %>%
+  mutate(
+    Education_Level = case_when(
+      EEDUC %in% 31:38 ~ "Below High School",
+      EEDUC == 39 ~ "High School / GED",
+      EEDUC %in% 40:41 ~ "Some College, No Degree",
+      EEDUC == 42 ~ "Associate's Degree",
+      EEDUC == 43 ~ "Bachelor's Degree",
+      EEDUC == 44 ~ "Master's Degree",
+      EEDUC == 45 ~ "Professional Degree",
+      EEDUC == 46 ~ "Doctorate",
+      TRUE ~ NA_character_
+    ),
+    Return_Years = case_when(
+      EPSTBRTH_TP == 1 ~ TPSTBRTHINT / 52.1775,
+      EPSTBRTH_TP == 2 ~ TPSTBRTHINT / 12,
+      EPSTBRTH_TP == 3 ~ as.numeric(TPSTBRTHINT),
+      TRUE ~ NA_real_
+    ),
+    Marital_Status = case_when(
+      EMS %in% c(1, 2) ~ "Married",
+      EMS == 3 ~ "Widowed",
+      EMS == 4 ~ "Divorced",
+      EMS == 5 ~ "Separated",
+      EMS == 6 ~ "Never Married",
+      TRUE ~ NA_character_
+    ),
+    Return_Status = case_when(
+      EBIRTHWORK == 1 ~ "Returned to Work",
+      EBIRTHWORK == 2 ~ "Did Not Return",
+      TRUE ~ NA_character_
+    ),
+    Age_Group = cut(
+      TAGE_FB,
+      breaks = c(0, 20, 25, 30, 35, 40, 100),
+      labels = c("Under 20", "20-24", "25-29", "30-34", "35-39", "40+"),
+      right = FALSE
+    )
+  )
+
+# Keep women with the required information for the age-group analysis
+RTW_analysis_data <- RTW_analysis %>%
+  filter(
+    EPREGWORK == 1,
+    EBIRTHWORK %in% c(1, 2),
+    !is.na(TAGE_FB),
+    !is.na(Age_Group)
+  )
+```
+
+Code_U
+
+```{r}
+RTW_analysis %>%
+  dplyr::filter(
+    EPREGWORK == 1,
+    EBIRTHWORK == 1,
+    !is.na(Education_Level),
+    !is.na(Return_Years)
+  ) %>%
+  ggplot(aes(
+    x = Education_Level,
+    y = Return_Years,
+    fill = Education_Level
+  )) +
+  geom_boxplot(
+    width = 0.65,
+    alpha = 0.85,
+    outlier.color = "gray40",
+    outlier.alpha = 0.35,
+    outlier.size = 1.2
+  ) +
+  scale_fill_brewer(palette = "Set3") +
+  coord_cartesian(ylim = c(0, 2)) +
+  labs(
+    title = "Education Level vs. Return to Work",
+    subtitle = "Distribution of time taken to return after first childbirth",
+    x = "Mother's Education Level",
+    y = "Years Until Return to Work"
+  ) +
+  theme_minimal() +
+  theme(
+    axis.text.x = element_text(angle = 45, hjust = 1),
+    plot.title = element_text(face = "bold"),
+    legend.position = "none"
+  )
+
+```
+
+```         
+```
+
+Code_X
+
+```{r}
+
+RTW_analysis %>%
+  dplyr::filter(
+    EPREGWORK == 1,
+    EBIRTHWORK == 1,
+    !is.na(Marital_Status),
+    !is.na(Return_Years)
+  ) %>%
+  ggplot(aes(
+    x = Marital_Status,
+    y = Return_Years,
+    fill = Marital_Status
+  )) +
+  geom_boxplot(
+    width = 0.7,
+    alpha = 0.85,
+    outlier.color = "black",
+    outlier.alpha = 0.25,
+    outlier.size = 1.2
+  ) +
+  scale_fill_brewer(palette = "Set2") +
+  coord_cartesian(ylim = c(0, 1)) +
+  labs(
+    title = "Marital Status and Return to Work After Childbirth",
+    subtitle = "Magnified view: first year after childbirth",
+    x = "Mother's Current Marital Status",
+    y = "Years Until Return to Work",
+    fill = "Marital Status"
+  ) +
+  theme_minimal() +
+  theme(
+    plot.title = element_text(face = "bold", size = 14),
+    axis.text.x = element_text(angle = 30, hjust = 1),
+    legend.position = "none"
+  )
+
+```
+
+### Code_Y: Education Level vs Time to Return to work
+
+```{r}
+
+RTW_analysis %>%
+  dplyr::filter(
+    EPREGWORK == 1,
+    !is.na(Marital_Status),
+    EBIRTHWORK %in% c(1, 2)
+  ) %>%
+  ggplot(aes(
+    x = Marital_Status,
+    fill = Return_Status
+  )) +
+  geom_bar(position = "fill") +
+  scale_y_continuous(
+    labels = scales::percent
+  ) +
+  scale_fill_brewer(palette = "Set2") +
+  labs(
+    title = "Return to Work by Marital Status",
+    subtitle = "Including women who did not return to paid work",
+    x = "Mother's Current Marital Status",
+    y = "Percentage of Women",
+    fill = "Employment Status"
+  ) +
+  theme_minimal() +
+  theme(
+    plot.title = element_text(face = "bold"),
+    axis.text.x = element_text(angle = 30, hjust = 1)
+  )
+
+```
+
+**Conclusion:** The chart allows us to compare return to work timing across education groups. However, the logistic regression did not find statistically significant evidence that education level was associated with return to work status, so this visual pattern should be interpreted cautiously.
+
+## Code_Z Mother's Age, Marital Status and Returning to Work *(Facet wrap)*
+
+```{r}
+
+RTW_analysis_data %>%
+  dplyr::mutate(
+    Return_Plot = dplyr::if_else(
+      EBIRTHWORK == 1,
+      Return_Years,
+      2.15
+    )
+  ) %>%
+  dplyr::filter(
+    EPREGWORK == 1,
+    EBIRTHWORK %in% c(1, 2),
+    !is.na(TAGE_FB),
+    !is.na(Marital_Status)
+  ) %>%
+  ggplot(
+    aes(
+      x = TAGE_FB,
+      y = Return_Plot,
+      color = Return_Status
+    )
+  ) +
+  geom_point(alpha = 0.35, size = 1.5) +
+  facet_wrap(~ Marital_Status) +
+  scale_color_brewer(palette = "Set1") +
+  scale_y_continuous(
+    breaks = c(0, 0.5, 1, 1.5, 2, 2.15),
+    labels = c("0", "0.5", "1", "1.5", "2", "Did not return")
+  ) +
+  coord_cartesian(ylim = c(0, 2.3)) +
+  labs(
+    title = "Mother's Age, Marital Status and Return to Work",
+    subtitle = "Time to return after first childbirth; non-returners shown separately",
+    x = "Mother's Age at First Childbirth",
+    y = "Years Until Return to Work",
+    color = "Employment Outcome"
+  ) +
+  theme_minimal() +
+  theme(
+    plot.title = element_text(face = "bold"),
+    strip.text = element_text(face = "bold")
+  )
+
+```
+
+```{r}
+# Create person-level analysis dataset
+
+RTW_person_data <- RTW_women %>%
+  distinct(SSUID, PNUM, .keep_all = TRUE)
+
+# Filter highly educated women
+RTW_HigherEd <- RTW_person_data %>%
+  filter(
+    EEDUC %in% 43:46,
+    EPREGWORK == 1,
+    EBIRTHWORK %in% c(1, 2)
+  ) %>%
+  mutate(
+    Education_Level = case_when(
+      EEDUC == 43 ~ "Bachelor's",
+      EEDUC == 44 ~ "Master's",
+      EEDUC == 45 ~ "Professional",
+      EEDUC == 46 ~ "Doctorate"
+    ),
+    Return_Status = case_when(
+      EBIRTHWORK == 1 ~ "Returned",
+      EBIRTHWORK == 2 ~ "Did Not Return"
+    )
+  )
+```
+
+```{r}
+RTW_HigherEd %>%
+  dplyr::group_by(Education_Level) %>%
+  dplyr::summarise(
+    Total = dplyr::n(),
+    Returned = sum(EBIRTHWORK == 1),
+    Did_Not_Return = sum(EBIRTHWORK == 2),
+    Return_Percentage = round(
+      (Returned / Total) * 100, 1
+    ),
+    .groups = "drop"
+  )
+```
+
+## Zeroing in on the women that don't return:
+
+I'd like to focus on the women that do leave. What could help us is the part of this dataset where women actually report what the reason was for their leave.
+
+```{r}
+Leave_Summary <- RTW_HigherEd %>%
+  dplyr::filter(EBIRTHWORK == 2) %>%
+  tidyr::pivot_longer(
+    cols = dplyr::starts_with("EBIRTHRSN"),
+    names_to = "Leave_Type",
+    values_to = "Response"
+  ) %>%
+  dplyr::mutate(
+    Leave_Type = dplyr::recode(
+      Leave_Type,
+      "EBIRTHRSN1" = "Quit",
+      "EBIRTHRSN2" = "Let go from job",
+      "EBIRTHRSN3" = "Paid maternity/paternity leave",
+      "EBIRTHRSN4" = "Unpaid maternity/paternity leave",
+      "EBIRTHRSN5" = "Paid sick leave",
+      "EBIRTHRSN6" = "Unpaid sick leave",
+      "EBIRTHRSN7" = "Disability leave",
+      "EBIRTHRSN8" = "Paid vacation leave",
+      "EBIRTHRSN9" = "Other leave",
+      "EBIRTHRSN10" = "Did not take leave"
+    )
+  ) %>%
+  dplyr::group_by(Leave_Type) %>%
+  dplyr::summarise(
+    Yes_Count = sum(Response == 1, na.rm = TRUE),
+    .groups = "drop"
+  ) %>%
+  dplyr::mutate(
+    Percentage = Yes_Count / 173 * 100,
+    Label = paste0(
+      Yes_Count, " of 173 (",
+      round(Percentage, 1), "%)"
+    )
+  ) %>%
+  dplyr::arrange(Yes_Count) %>%
+  dplyr::mutate(
+    Leave_Type = factor(Leave_Type, levels = Leave_Type)
+  )
+
+ggplot(Leave_Summary,
+       aes(x = Yes_Count, y = Leave_Type)) +
+  geom_col(fill = "steelblue", width = 0.65) +
+  geom_text(
+    aes(label = Label),
+    hjust = -0.1,
+    size = 3.8
+  ) +
+  scale_x_continuous(
+    expand = expansion(mult = c(0, 0.35))
+  ) +
+  labs(
+    title = "Most Frequently Reported Leave Types",
+    subtitle = "Highly educated women who did not return to paid work",
+    x = "Number of Women",
+    y = NULL
+  ) +
+  theme_minimal() +
+  theme(
+    plot.title = element_text(face = "bold", size = 14),
+    axis.text.y = element_text(size = 10)
+  )
+
+
+```
+
+**Important research distinction:** These are types of leave reported after childbirth, not necessarily reasons for permanently leaving employment. A woman could report more than one type of leave, so the counts do not need to add up to 173.
+
+This is a useful descriptive finding, but it does not yet explain why these women never returned.
